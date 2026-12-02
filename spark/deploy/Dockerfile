@@ -34,7 +34,7 @@ COPY deploy/main.py ./main.py
 COPY --chmod=0755 deploy/entrypoint.sh ./entrypoint.sh
 
 # Pinned runtime deps (pyspark minor == the SPARK_HOME the Operator expects).
-RUN pip install /tmp/wheels/skald_core-*.whl "pyspark==4.3.0" "pyarrow>=14" "cryptography>=41" \
+RUN pip install /tmp/wheels/skald_core-*.whl "pyspark==4.3.0" "pyarrow>=14" "pandas>=2.2,<3" "cryptography>=41" \
         "azure-storage-blob>=12.19" "azure-identity>=1.15" \
  && pip install --no-deps . \
  && rm -rf /tmp/wheels
