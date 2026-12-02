@@ -6,10 +6,14 @@ Vendored from anamika-control-plane workloads/ray (same vector tests); both shou
 Inside a kata pod the Confidential Data Hub (CDH) listens on 127.0.0.1:8006 and
 hands out KBS resources to the attested guest only:
 
-    GET http://127.0.0.1:8006/cdh/resource/anamika/{job}/user-key      K_user
-    GET http://127.0.0.1:8006/cdh/resource/anamika/{job}/key-NN        saved keys / vault keys
-    GET http://127.0.0.1:8006/cdh/resource/anamika/{job}/spark-secret  shared RPC secret (R1; every pod's init step)
-    GET http://127.0.0.1:8006/cdh/resource/anamika/{job}/storage-sas   SAS query for staging/{job}/ (every VM)
+    GET http://127.0.0.1:8006/cdh/resource/anamika/{D}/user-key      K_user
+    GET http://127.0.0.1:8006/cdh/resource/anamika/{D}/key-NN        saved keys / vault keys
+    GET http://127.0.0.1:8006/cdh/resource/anamika/{D}/spark-secret  shared RPC secret (R1; every pod's init step)
+    GET http://127.0.0.1:8006/cdh/resource/anamika/{D}/storage-sas   SAS query for staging/{job}/ (every VM)
+
+{D} is the pod's init-data digest, not the job id (contracts/initdata.md in anamika-control-plane): the
+Co-ordinator hands it to the workload as ANAMIKA_KEY_PREFIX. It is a hint, not a credential: the Trustee releases
+anamika/{D}/* only to a guest whose own attestation token carries D, so a wrong value is refused (403).
 
 The AO writes these to Trustee after it has verified the job; nothing here ever
 talks to Trustee directly, so there is no credential in the image.
@@ -22,6 +26,7 @@ dropped with forget() once the job no longer needs it.
 from __future__ import annotations
 
 import base64
+import os
 import re
 import time
 import urllib.error
@@ -33,6 +38,7 @@ from .bundle import Keys, job_key
 
 CDH_BASE = "http://127.0.0.1:8006/cdh/resource"
 _JOB = re.compile(r"^[a-z0-9-]{6,64}$")
+_PREFIX = re.compile(r"^[0-9a-f]{64}$")
 _NAME = re.compile(r"^(user-key|key-[0-9]{2}|spark-secret|storage-sas)$")
 
 
@@ -60,6 +66,7 @@ class CdhClient:
         backoff_s: float = 0.5,
         max_backoff_s: float = 10.0,
         timeout_s: float = 5.0,
+        prefix: Optional[str] = None,
         opener: Optional[Callable[[str, float], bytes]] = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
@@ -67,6 +74,11 @@ class CdhClient:
         self.retries, self.backoff_s, self.max_backoff_s, self.timeout_s = retries, backoff_s, max_backoff_s, timeout_s
         self._open = opener or self._http_get
         self._sleep = sleep
+        # The KBS path segment: the pod's init-data digest (ANAMIKA_KEY_PREFIX), else the job id (local runs and
+        # tests with a fake KBS, where the path is not policy-bound).
+        self.prefix = os.environ.get("ANAMIKA_KEY_PREFIX", "") if prefix is None else prefix
+        if self.prefix and not _PREFIX.match(self.prefix):
+            raise KeyUnavailable("ANAMIKA_KEY_PREFIX is not a 64-hex init-data digest")
 
     @staticmethod
     def _http_get(url: str, timeout: float) -> bytes:
@@ -75,7 +87,7 @@ class CdhClient:
 
     def get(self, job: str, name: str) -> bytes:
         _check(job, name)
-        url = f"{self.base_url}/anamika/{job}/{name}"
+        url = f"{self.base_url}/anamika/{self.prefix or job}/{name}"
         delay = self.backoff_s
         last = "no attempt"
         for attempt in range(self.retries + 1):

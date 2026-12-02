@@ -88,3 +88,28 @@ def test_dir_key_source(tmp_path):
 
 def test_spark_secret_is_a_known_resource_name():
     assert kbs.FakeKbs({(JOB, 'spark-secret'): b'x'}).get(JOB, 'spark-secret') == b'x'
+
+
+def test_cdh_path_uses_the_init_data_digest_when_set(monkeypatch):
+    # Option B (contracts/initdata.md): the KBS path segment is the pod's init-data digest, not the job id.
+    digest = "ab" * 32
+    seen = []
+
+    def opener(url, timeout):
+        seen.append(url)
+        return b"k" * 32
+
+    monkeypatch.setenv("ANAMIKA_KEY_PREFIX", digest)
+    kbs.CdhClient(opener=opener).get(JOB, "user-key")
+    kbs.CdhClient(opener=opener, prefix="cd" * 32).get(JOB, "user-key")
+    monkeypatch.delenv("ANAMIKA_KEY_PREFIX")
+    kbs.CdhClient(opener=opener).get(JOB, "user-key")  # no prefix: the job id (local runs, fake KBS)
+    base = "http://127.0.0.1:8006/cdh/resource/anamika/"
+    assert seen == [f"{base}{digest}/user-key", f"{base}{'cd' * 32}/user-key", f"{base}{JOB}/user-key"]
+
+
+def test_cdh_refuses_a_malformed_prefix(monkeypatch):
+    for bad in ["../x", "AB" * 32, "ab" * 31, "ab" * 33 + "/"]:
+        monkeypatch.setenv("ANAMIKA_KEY_PREFIX", bad)
+        with pytest.raises(kbs.KeyUnavailable):
+            kbs.CdhClient(opener=lambda u, t: b"")
