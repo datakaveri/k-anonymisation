@@ -126,3 +126,38 @@ def test_saved_keys_give_the_same_pseudonym_in_two_jobs_and_per_job_keys_do_not(
     for c in ("id", "email"):
         assert outs["c"][c] != outs["d"][c], "derived per-job keys differ between jobs with different K_user"
         assert outs["c"][c] != outs["a"][c]
+
+
+def test_detokenize_restores_the_tokenised_column_from_the_vault(spark, tmp_path):
+    """application detokenize: the vault's owner reverses the tokens of one column with a read-mode vault."""
+    a, b = "j-vault-tok", "j-vault-detok"
+    store, kbs = make(tmp_path, a, vaults=[{"vault_id": "vlt-8", "column": "diagnosis", "mode": "write", "base_version": 0}])
+    assert run(spark, tmp_path, a, kbs, "all")["ok"]
+    rows = output_rows(store, a)
+    col = rows[0].index("diagnosis")
+    assert all(r[col].startswith("D-") for r in rows[1:])
+    tokenised = io.StringIO()
+    csv.writer(tokenised, lineterminator="\n").writerows([[r[col] for r in rows[:1]] and ["diagnosis"]] + [[r[col]] for r in rows[1:]])
+    # The detokenize job reads the staged vault copy under its own prefix: it is the same store here.
+    store_b = pack_rows(tmp_path, b, tokenised.getvalue().encode(), {"detokenize": {"column": "diagnosis"}}, parts=2,
+                        vaults=[{"slot": "key-00", "vault_id": "vlt-8", "column": "diagnosis", "mode": "read", "base_version": 1}],
+                        application="detokenize")
+    r = run(spark, tmp_path, b, fake_kbs(b, key_00=MASTER), "all")
+    assert r["ok"], r
+    restored = list(csv.reader(io.StringIO(read_result(store_b, b)[2].decode())))
+    assert restored[0] == ["diagnosis"]
+    originals = {row[corpus_col()] for row in csv.reader(io.StringIO(corpus.case_data(CASE).decode()))}
+    assert len(restored) == len(rows)
+    assert all(v[0] in originals for v in restored[1:]) and not any(v[0].startswith("D-") for v in restored[1:])
+
+
+def corpus_col():
+    head = next(csv.reader(io.StringIO(corpus.case_data(CASE).decode())))
+    return head.index("diagnosis")
+
+
+def test_detokenize_without_a_matching_read_vault_is_refused(spark, tmp_path):
+    b = "j-detok-novault"
+    store_b = pack_rows(tmp_path, b, b"diagnosis\nD-0001\n", {"detokenize": {"column": "diagnosis"}}, parts=1, application="detokenize")
+    r = run(spark, tmp_path, b, fake_kbs(b), "all")
+    assert r == {"ok": False, "code": "MANIFEST_INVALID"}

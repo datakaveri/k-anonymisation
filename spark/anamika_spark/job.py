@@ -91,6 +91,26 @@ def _read_stage(spec: ExecSpec, bc_io):
     return run
 
 
+def _detokenize_stage(column: str, bc_rev):
+    """Replace each token in `column` by the original value it stands for. A value that is not a token of the
+    vault is left as it is (SKALD's reversal does the same: only vault tokens are reversed)."""
+    @coded_iter
+    def run(it):
+        logscrub.install()
+        rev = bc_rev.value
+        for n, ipc in it:
+            batch = from_ipc(ipc)
+            i = batch.schema.get_field_index(column)
+            if i < 0:
+                raise JobError("INVALID_INPUT")
+            col = [rev.get(v, v) if v is not None else None for v in batch.column(i).to_pylist()]
+            cols = list(batch.columns)
+            cols[i] = pa.array(col, type=pa.string())
+            yield n, to_ipc(pa.RecordBatch.from_arrays(cols, names=batch.schema.names))
+
+    return run
+
+
 def _token_values_stage(spec: ExecSpec, bc_pre):
     @coded_iter
     def run(it):
@@ -371,6 +391,8 @@ class Job:
     # -- the phase ------------------------------------------------------------
     def _run(self, keys: Keys) -> Dict[str, Any]:
         manifest = self.jio.read_manifest()
+        if manifest["application"] == "detokenize":
+            return self._detokenize(manifest, keys)
         if manifest["application"] != "kanon":
             raise JobError("INVALID_INPUT")
         n = manifest["part_count"]
@@ -427,6 +449,47 @@ class Job:
         finally:
             for r in cached:
                 r.unpersist()
+
+    def _detokenize(self, manifest, keys: Keys) -> Dict[str, Any]:
+        """Reverse the tokens of one column with a vault (the vault's owner asked for this through the AO). The vault
+        is the manifest's one `vaults` entry of mode read, opened with the key released at its slot; its staged
+        copy is under the vault prefix. The output is the input with that column restored, written as any other
+        result; nothing is written to the vault."""
+        cfg = manifest.get("config", {}).get("detokenize")
+        tables = manifest["tables"]
+        n = manifest["part_count"]
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("column"), str) or len(tables) != 1:
+            raise JobError("INVALID_INPUT")
+        column = cfg["column"]
+        if column not in tables[0]["header"]:
+            raise JobError("INVALID_INPUT")
+        specs = [v for v in manifest.get("vaults", []) if v.get("mode") == "read" and v.get("column") == column]
+        if len(specs) != 1:
+            raise JobError("MANIFEST_INVALID")
+        v = specs[0]
+        if self.jio.list_parts() != list(range(n)):
+            raise JobError("PARTS_MISMATCH")
+        self.jio.discard_phase(self.out_dir)
+        try:
+            master = self.kstore.slot(v["slot"])
+        except KeyUnavailable:
+            raise JobError("KEY_UNAVAILABLE") from None
+        body = read_vault(self.store, master, v["vault_id"], v.get("base_version", 0), self.vault_prefix)
+        rev = {tok: orig for orig, tok in body["entries"].items()}
+        self.jp = joins.plan_tables([(t["name"], t["header"]) for t in tables], [])
+        self.restore = None
+        table = tables[0]
+        spec = ExecSpec(self.job, self.store_spec, table["header"], {p["part"]: p for p in table["parts"]}, n, None, [], None)
+        bc_io = self.sc.broadcast({"input": keys.input, "output": keys.output})
+        bc_rev = self.sc.broadcast(rev)
+        slices = max(1, min(n, 4 * self.sc.defaultParallelism))
+        raw = self.sc.parallelize(list(range(n)), slices).mapPartitions(_read_stage(spec, bc_io))
+        out = raw.mapPartitions(_detokenize_stage(column, bc_rev)).persist(_storage())
+        try:
+            summary = self._apply(spec, bc_io, out, None, None, None, manifest, {}, {}, keys)
+        finally:
+            out.unpersist()
+        return summary
 
     def _joined(self, manifest, plan, bc_io, slices, ner_cols, cached):
         """The merged table of a multi-table bundle as the pipeline's usual parts RDD (number, Arrow IPC),
