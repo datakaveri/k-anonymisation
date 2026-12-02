@@ -29,6 +29,7 @@ from .job import PHASES, run_job
 from .io import with_input
 from .kbs import CdhClient, DirKeySource
 from .ner import settings_from_env
+from .relay import RelayError, relay_attestation
 
 
 def main(env=os.environ) -> int:
@@ -41,6 +42,12 @@ def main(env=os.environ) -> int:
     store = {"kind": "local", "root": env["ANAMIKA_STORE_DIR"]} if env.get("ANAMIKA_STORE_DIR") else {"kind": "azure", "url": env["ANAMIKA_STORE_URL"]}
     # Flow B: ANAMIKA_INPUT_URL (+ ANAMIKA_INPUT_ANONYMOUS=1) moves only the INPUT to the owner's container.
     store = with_input(store, env)
+    if env.get("ANAMIKA_KEY_MODE") != "dir":
+        try:
+            relay_attestation(env)
+        except RelayError as e:
+            print(f"anamika-spark: {e}", file=sys.stderr)
+            return 1
     kbs = DirKeySource(env.get("ANAMIKA_KEY_DIR", "/keys")) if env.get("ANAMIKA_KEY_MODE") == "dir" else CdhClient()
     result = run_job(env["ANAMIKA_JOB"], phase, store, kbs, choice=env.get("ANAMIKA_CHOICE") or None,
                      ner=settings_from_env(env), vault_prefix=env.get("ANAMIKA_VAULT_PREFIX", ""))
