@@ -1,0 +1,16 @@
+# Thin overlay on an already-pushed spark image: the updated anamika_spark package and the Spark Operator
+# entrypoint, without rebuilding Spark/JRE/skald_core. Same user, workdir and CMD as deploy/Dockerfile.
+#   (run from k-anonymisation/spark)
+#   docker build -f deploy/Dockerfile.overlay -t acranamikadev.azurecr.io/anamika-spark-kanon:<sha> .
+# The base is pinned by digest (anamika-spark-kanon, 2026-11-26).
+FROM acranamikadev.azurecr.io/anamika-spark-kanon@sha256:acde14d6618eeb7860967568ee1446615ea7738554d8724cfe614eacdf7a75e4
+
+# PYTHONPATH=/opt/anamika wins over site-packages, so the package is replaced there; pip install keeps the
+# installed copy (and its metadata) the same version.
+COPY --chown=10001:10001 pyproject.toml /tmp/overlay/pyproject.toml
+COPY --chown=10001:10001 anamika_spark /tmp/overlay/anamika_spark
+COPY --chown=10001:10001 anamika_spark /opt/anamika/anamika_spark
+COPY --chown=10001:10001 --chmod=0755 deploy/entrypoint.sh /opt/anamika/entrypoint.sh
+RUN cd /tmp/overlay && pip install --no-deps --no-cache-dir --force-reinstall . && rm -rf /tmp/overlay
+ENTRYPOINT ["/opt/anamika/entrypoint.sh"]
+CMD ["python", "-m", "anamika_spark.run"]
