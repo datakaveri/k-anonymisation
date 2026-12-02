@@ -31,6 +31,7 @@ COPY wheels/ /tmp/wheels/
 COPY pyproject.toml ./
 COPY anamika_spark ./anamika_spark
 COPY deploy/main.py ./main.py
+COPY --chmod=0755 deploy/entrypoint.sh ./entrypoint.sh
 
 # Pinned runtime deps (pyspark minor == the SPARK_HOME the Operator expects).
 RUN pip install /tmp/wheels/skald_core-*.whl "pyspark==4.3.0" "pyarrow>=14" "cryptography>=41" \
@@ -58,7 +59,9 @@ RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin spark \
 USER 10001
 ENV PYTHONPATH=/opt/anamika
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
-# The Operator overrides the command (spark-submit); run by hand for the local single-VM path:
+ENTRYPOINT ["/opt/anamika/entrypoint.sh"]
+# The Spark Operator starts the driver and executor with the argument "driver" or "executor"; entrypoint.sh turns that
+# into spark-submit / KubernetesExecutorBackend (the image has no /opt/entrypoint.sh of the Apache images). Run by hand
+# for the local single-VM path:
 #   docker run -e ANAMIKA_JOB=... -e ANAMIKA_PHASE=all -e ANAMIKA_SPARK_MASTER='local[*]' ... anamika-spark
 CMD ["python", "-m", "anamika_spark.run"]

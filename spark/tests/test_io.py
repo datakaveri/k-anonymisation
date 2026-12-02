@@ -81,3 +81,15 @@ def test_vault_versions_are_never_overwritten(tmp_path):
         read_vault(store, b"x" * 32, "v1", 1)  # wrong vault key
     raw = store.get("vaults/v1/v1.enc")
     assert b"M1" not in raw and b"T-1" not in raw
+
+
+def test_staging_sas_comes_from_kbs_not_from_an_identity():
+    from anamika_spark import io as aio, kbs
+
+    src = kbs.FakeKbs({("job-0001", "storage-sas"): b"?sv=2022-11-02&sr=d&sp=racwdl&sig=x\n"})
+    assert aio._staging_sas("job-0001", src) == "sv=2022-11-02&sr=d&sp=racwdl&sig=x"
+    with pytest.raises(kbs.KeyUnavailable):
+        aio._staging_sas("job-0002", src)
+    bad = kbs.FakeKbs({("job-0001", "storage-sas"): b"not a sas"})
+    with pytest.raises(aio.IoError):
+        aio._staging_sas("job-0001", bad)

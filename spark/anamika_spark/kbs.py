@@ -9,6 +9,7 @@ hands out KBS resources to the attested guest only:
     GET http://127.0.0.1:8006/cdh/resource/anamika/{job}/user-key      K_user
     GET http://127.0.0.1:8006/cdh/resource/anamika/{job}/key-NN        saved keys / vault keys
     GET http://127.0.0.1:8006/cdh/resource/anamika/{job}/spark-secret  shared RPC secret (R1; every pod's init step)
+    GET http://127.0.0.1:8006/cdh/resource/anamika/{job}/storage-sas   SAS query for staging/{job}/ (every VM)
 
 The AO writes these to Trustee after it has verified the job; nothing here ever
 talks to Trustee directly, so there is no credential in the image.
@@ -32,7 +33,7 @@ from .bundle import Keys, job_key
 
 CDH_BASE = "http://127.0.0.1:8006/cdh/resource"
 _JOB = re.compile(r"^[a-z0-9-]{6,64}$")
-_NAME = re.compile(r"^(user-key|key-[0-9]{2}|spark-secret)$")
+_NAME = re.compile(r"^(user-key|key-[0-9]{2}|spark-secret|storage-sas)$")
 
 
 class KeyUnavailable(RuntimeError):

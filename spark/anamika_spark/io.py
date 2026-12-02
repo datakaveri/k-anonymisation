@@ -91,18 +91,23 @@ class LocalDirStore:
 
 
 class AzureBlobStore:
-    """A Blob container through azure-storage-blob and the pod's managed identity.
+    """A Blob container through azure-storage-blob.
 
-    `container_url` is https://<account>.blob.core.windows.net/<container>. Not
-    exercised by the unit tests (no network); the interface above is, through
+    `container_url` is https://<account>.blob.core.windows.net/<container>. A confidential pod VM has no managed
+    identity, so the credential is the job's directory SAS, which the AO wrote to KBS at
+    anamika/{job}/storage-sas and each VM fetches through its own CDH after attesting (it is never put in the
+    store spec, so it does not travel over Spark's RPC). `credential` is for tests.
+
+    Not exercised by the unit tests (no network) beyond the credential choice; the interface above is, through
     LocalDirStore, and the SDK calls here are the plain get/put/list ones.
     """
 
-    def __init__(self, container_url: str, credential=None):
-        from azure.identity import DefaultAzureCredential  # type: ignore
+    def __init__(self, container_url: str, credential=None, job: str = "", key_source=None):
         from azure.storage.blob import ContainerClient  # type: ignore
 
-        self._c = ContainerClient.from_container_url(container_url, credential=credential or DefaultAzureCredential())
+        if credential is None:
+            credential = _staging_sas(job or os.environ.get("ANAMIKA_JOB", ""), key_source)
+        self._c = ContainerClient.from_container_url(container_url, credential=credential)
 
     def get(self, path: str) -> bytes:
         from azure.core.exceptions import ResourceNotFoundError  # type: ignore
@@ -127,6 +132,17 @@ class AzureBlobStore:
 
     def list(self, prefix: str) -> List[str]:
         return sorted(b.name for b in self._c.list_blobs(name_starts_with=prefix))
+
+
+def _staging_sas(job: str, key_source=None) -> str:
+    """The job's directory SAS (a query string) from KBS, via the local CDH unless a key source is given."""
+    from .kbs import CdhClient  # noqa: PLC0415
+
+    raw = (key_source or CdhClient()).get(job, "storage-sas")
+    sas = (raw.decode() if isinstance(raw, bytes) else raw).strip().lstrip("?")
+    if not sas or "=" not in sas:
+        raise IoError("BAD_STORE", "storage-sas")
+    return sas
 
 
 class AnonymousBlobStore:
