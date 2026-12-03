@@ -85,3 +85,52 @@ def test_anonymous_store_has_no_credential_and_is_read_only(monkeypatch):
         assert e.value.code == "READ_ONLY"
     with pytest.raises(IoError):  # a SAS smuggled into the URL would silently become a credential
         AnonymousBlobStore("https://owner.blob.core.windows.net/patients?sv=2024&sig=x")
+
+
+def test_anonymous_list_falls_back_to_probing_when_listing_is_refused(monkeypatch):
+    """Blob-level public access (flowb-e2e-103013, 2026-12-03): GET works but the anonymous list is a
+    404, which used to kill the driver. The store must probe manifest.enc and part-NNNNN.enc by name."""
+    class HttpResponseError(Exception):
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+    present = {"in/manifest.enc", "in/part-00000.enc", "in/part-00001.enc"}
+
+    class Blob:
+        def __init__(self, name):
+            self.name = name
+
+        def get_blob_properties(self):
+            if self.name not in present:
+                raise HttpResponseError(404)
+            return {}
+
+    class FakeClient:
+        @classmethod
+        def from_container_url(cls, url, credential=None, **kw):
+            return cls()
+
+        def list_blobs(self, name_starts_with=""):
+            raise HttpResponseError(404)
+
+        def get_blob_client(self, name):
+            return Blob(name)
+
+    blob_mod = types.ModuleType("azure.storage.blob")
+    blob_mod.ContainerClient = FakeClient
+    exc_mod = types.ModuleType("azure.core.exceptions")
+    exc_mod.HttpResponseError = HttpResponseError
+    for name in ("azure", "azure.storage", "azure.core"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "azure.storage.blob", blob_mod)
+    monkeypatch.setitem(sys.modules, "azure.core.exceptions", exc_mod)
+    s = AnonymousBlobStore("https://owner.blob.core.windows.net/patients")
+    assert s.list("in/") == ["in/manifest.enc", "in/part-00000.enc", "in/part-00001.enc"]
+
+    class Boom(FakeClient):  # anything other than 401/403/404 still surfaces
+        def list_blobs(self, name_starts_with=""):
+            raise HttpResponseError(500)
+
+    blob_mod.ContainerClient = Boom
+    with pytest.raises(HttpResponseError):
+        AnonymousBlobStore("https://owner.blob.core.windows.net/patients").list("in/")

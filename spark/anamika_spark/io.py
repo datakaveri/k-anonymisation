@@ -176,7 +176,33 @@ class AnonymousBlobStore:
         raise IoError("READ_ONLY", path)
 
     def list(self, prefix: str) -> List[str]:
-        return sorted(b.name for b in self._c.list_blobs(name_starts_with=prefix))
+        """Names under prefix. Anonymous listing needs container-level public access; with blob-level
+        access only (a common owner choice) Azure refuses the list, so this falls back to probing
+        manifest.enc and part-00000.. by name until the first miss, as the AO does (azure.go
+        probeAnonymous). Flow B input is only ever read by those names, so nothing is lost."""
+        from azure.core.exceptions import HttpResponseError  # type: ignore
+
+        try:
+            return sorted(b.name for b in self._c.list_blobs(name_starts_with=prefix))
+        except HttpResponseError as e:  # ResourceNotFoundError is a subclass
+            if getattr(e, "status_code", None) not in (401, 403, 404):
+                raise
+        return self._probe(prefix)
+
+    def _probe(self, prefix: str) -> List[str]:
+        from azure.core.exceptions import HttpResponseError  # type: ignore
+
+        found = []
+        for i in range(-1, 99999):  # the contract allows at most part-99998
+            name = prefix + ("manifest.enc" if i < 0 else f"part-{i:05d}.enc")
+            try:
+                self._c.get_blob_client(name).get_blob_properties()
+            except HttpResponseError as e:
+                if getattr(e, "status_code", None) in (401, 403, 404):
+                    break
+                raise
+            found.append(name)
+        return found
 
 
 def split_container_url(url: str):
