@@ -165,3 +165,22 @@ def test_no_row_content_in_driver_logs(spark, tmp_path, caplog):
     text = "\n".join(r.getMessage() for r in caplog.records)
     for needle in ("Rahul", "rahul.nair", "P1000", "Hypertension", "560100"):
         assert needle not in text
+
+
+@pytest.mark.parametrize("k", [10**6, 3])
+def test_k_that_cannot_be_met_is_generalization_failed(spark, tmp_path, k):
+    """More rows needed than exist, or no node within a zero suppression limit: SKALD's search reports
+    GENERALIZATION_FAILED itself, the same code as its CLI, and the UI relies on it to say which k could not
+    be met. (INVALID_INPUT means the config or input was refused, not that k was too high.)"""
+    from helpers import fake_kbs, job_id, pack_rows
+
+    case = "original_flow"
+    cfg = json.loads(json.dumps(corpus.case_config(case)))
+    sec = cfg[cfg["data_type"]]
+    sec["k_anonymize"] = {**sec.get("k_anonymize", {}), "k": k}
+    sec["suppression_limit"] = 0
+    job = job_id(case, f"kx{k}")
+    listed, slots = corpus.case_keys(case)
+    store = pack_rows(tmp_path, job, corpus.case_data(case), cfg, parts=2, keys=listed)
+    assert run(spark, tmp_path, job, fake_kbs(job, **slots), "all") == {"ok": False, "code": "GENERALIZATION_FAILED"}
+    assert status(store, job, "apply") == {"ok": False, "code": "GENERALIZATION_FAILED"}
