@@ -1,0 +1,15 @@
+# NER variant of the Spark image: the pushed spark-kanon image plus the NER library (anamika_ner and the
+# anonymizer rules/filters it loads), torch (CPU wheel) and transformers. NO model weights: they are the
+# pinned Blob folder anamika_ner fetches and verifies by hash. Used for jobs whose manifest says ner.required.
+#   context = a directory holding anamika_ner/ and anonymizer/ (from Grievance-data-anonymization/app)
+#   docker build -f Dockerfile.ner --build-arg BASE=<spark-kanon image> -t acranamikadev.azurecr.io/anamika-spark-kanon-ner:<sha> <context>
+ARG BASE
+FROM ${BASE}
+USER root
+ENV CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=/tmp/hf
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
+ && pip install --no-cache-dir "transformers==5.17.0" "tokenizers==0.23.2" "huggingface-hub==1.32.0" "accelerate>=0.26.0" \
+      "sentencepiece==0.2.2" "protobuf<6.0.0,>=3.20.2" "spacy>=3.7.0" "wordfreq>=3.1.0" "pandas>=2.0.0,<3.0.0"
+COPY --chown=10001:10001 anamika_ner /opt/anamika/anamika_ner
+COPY --chown=10001:10001 anonymizer /opt/anamika/anonymizer
+USER 10001
