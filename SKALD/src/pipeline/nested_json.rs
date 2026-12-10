@@ -1179,7 +1179,7 @@ impl Census {
             .filter(|(_, s)| s.action == "keep" || s.action == "free_text")
             .map(|(k, s)| (k.as_str(), s.seen))
             .collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.sort_by_key(|a| std::cmp::Reverse(a.1));
         v
     }
 }

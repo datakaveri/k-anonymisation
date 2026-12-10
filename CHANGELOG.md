@@ -5,6 +5,47 @@ All notable changes to SKALD are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). The version in `SKALD/Cargo.toml`
 is the release version; tags are `v<version>`.
 
+## [4.1.1] — 2026-12-10
+
+A security and bug-fix release. Upgrade from 4.1.0; configs need no changes.
+
+### Security
+
+- **`serde_json` 1.0.157** (RUSTSEC-2026-0650, -0649, -0659). Parsing a crafted
+  JSON or FHIR input could overflow the stack and crash the run.
+- **`calamine` 0.39** (RUSTSEC-2026-0628). A crafted `.xls`, `.xlsb` or `.ods`
+  input could panic or allocate without bound.
+
+### Fixed
+
+- **`drop_resources` and code rules dropped other resources sharing an id.**
+  Dropped resources were remembered by bare id, so dropping `Observation/1`
+  also removed `Patient/1` and every reference to it. Ids are unique per
+  resource type only (HAPI numbers each type from 1), so this was common on
+  such servers. A drop now applies to its own `Type/id`.
+- **References to a dropped resource could survive.** A reference that named
+  the resource by its entry's `fullUrl` when that differed from its id, by an
+  absolute URL or by a versioned `…/_history/n` URL was kept, pseudonymised and
+  pointing at nothing. Every such reference is now removed, `display`
+  included.
+
+### Changed
+
+- `hmac` 0.13 and `sha2` 0.11. Hash output is unchanged, as the pinned
+  known-answer tests check.
+- The pinned Rust toolchain is 1.100, the same as the Docker build image.
+
+### Notes
+
+- **4.1.0 compatibility, corrected.** A path pattern containing `[` or `]`
+  other than `[]` (for example `pages[0].x` or `entry[*].resource`) is now
+  read as a predicate and refused if it is not a valid one. Before 4.1.0 such a
+  pattern was accepted and silently matched nothing.
+- **Releases before 4.1.0 and regex group masking.** Data released with a
+  `mask_groups` pattern may show the part that was meant to be hidden,
+  whenever a masked group's text also appeared earlier in the match. Rerun the
+  masking with 4.1.0 or later and replace that output.
+
 ## [4.1.0] — 2026-11-22
 
 FHIR bundle mode can now express the data owner's three-level sheet without

@@ -1281,7 +1281,7 @@ fn sample_avg_row_bytes(path: &Path, n: usize) -> usize {
         total += l.len() + 1; // +1 for newline
         count += 1;
     }
-    if count == 0 { 256 } else { (total / count).max(1) }
+    total.checked_div(count).map_or(256, |avg| avg.max(1))
 }
 
 /// Compute rows-per-chunk so that one chunk fits comfortably in RAM.
