@@ -591,6 +591,52 @@ fn remap_reference(key: &[u8; 32], r: &str) -> Option<String> {
     Some(format!("{ty}/{}", pseudo_id(key, id)))
 }
 
+/// The names a reference can use for a dropped resource: `Type/id`, its
+/// entry's `fullUrl`, and `urn:uuid:<id>` (which SKALD has always read as
+/// naming the resource with that id). A bare id is not one: ids are unique
+/// per type only.
+fn dropped_names(rt: &str, res: &Map<String, Value>, full_url: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = full_url.map(str::to_string).into_iter().collect();
+    if let Some(id) = res.get("id").and_then(Value::as_str) {
+        names.push(format!("{rt}/{id}"));
+        names.push(format!("urn:uuid:{id}"));
+    }
+    names
+}
+
+/// Whether reference `r` names a dropped resource: as written (a `fullUrl` or
+/// `urn:uuid:`), or by the `Type/id` it ends in once any `_history` suffix is
+/// removed, which covers relative, versioned and absolute forms.
+fn names_dropped(dropped: &HashSet<String>, r: &str) -> bool {
+    if dropped.contains(r) {
+        return true;
+    }
+    let path = r.split_once("/_history/").map_or(r, |(p, _)| p);
+    let mut segments = path.rsplit('/');
+    match (segments.next(), segments.next()) {
+        (Some(id), Some(ty)) if ty.starts_with(|c: char| c.is_ascii_uppercase()) => {
+            dropped.contains(&format!("{ty}/{id}"))
+        }
+        _ => false,
+    }
+}
+
+/// Each entry's `fullUrl`, by the resource it holds, in this and nested bundles.
+fn entry_full_urls<'a>(v: &'a Value, out: &mut HashMap<*const Map<String, Value>, &'a str>) {
+    match v {
+        Value::Object(map) => {
+            if let (Some(full), Some(Value::Object(res))) =
+                (map.get("fullUrl").and_then(Value::as_str), map.get("resource"))
+            {
+                out.insert(res as *const _, full);
+            }
+            map.values().for_each(|c| entry_full_urls(c, out));
+        }
+        Value::Array(items) => items.iter().for_each(|c| entry_full_urls(c, out)),
+        _ => {}
+    }
+}
+
 // ── Propagation needles ──────────────────────────────────────────────────────
 
 /// Words that say nothing about who a value names. A name token is only a
@@ -903,7 +949,8 @@ struct Walker<'a> {
     /// The `<resource id>` column's key, looked up once per bundle.
     id_key: [u8; 32],
     census: &'a mut Census,
-    /// Original ids of resources a code rule or `drop_resources` dropped.
+    /// Every name a reference can use for a resource that a code rule or
+    /// `drop_resources` dropped (see [`dropped_names`]).
     dropped: HashSet<String>,
     /// The dropped resources themselves, so one without an id goes too.
     dropped_at: HashSet<*const Map<String, Value>>,
@@ -981,8 +1028,8 @@ impl Walker<'_> {
         }
 
         // A reference to a dropped resource goes with it.
-        if let Some(target) = map.get("reference").and_then(Value::as_str).and_then(reference_target)
-            && self.dropped.contains(target)
+        if let Some(r) = map.get("reference").and_then(Value::as_str)
+            && names_dropped(&self.dropped, r)
         {
             self.census.record_as(
                 &display_path(&pos.dpath),
@@ -1057,7 +1104,9 @@ impl Walker<'_> {
 
     fn walk_resource(&mut self, rt: &str, map: &Map<String, Value>) -> Option<Value> {
         let id = map.get("id").and_then(Value::as_str);
-        if self.dropped_at.contains(&(map as *const _)) || id.is_some_and(|id| self.dropped.contains(id)) {
+        if self.dropped_at.contains(&(map as *const _))
+            || id.is_some_and(|id| self.dropped.contains(&format!("{rt}/{id}")))
+        {
             return None;
         }
         let saved = std::mem::take(&mut self.code_override);
@@ -1173,6 +1222,8 @@ pub fn anonymize_bundle(bundle: &Value, cfg: &FhirBundleConfig, salts: &mut Salt
     let refs = reference_index(bundle);
     let resolve = |r: &str| resolve_in(&refs, r);
 
+    let mut full_urls = HashMap::new();
+    entry_full_urls(bundle, &mut full_urls);
     let mut dropped = HashSet::new();
     let mut dropped_at: HashSet<*const Map<String, Value>> = HashSet::new();
     for_each_resource(bundle, &mut |res| {
@@ -1183,9 +1234,7 @@ pub fn anonymize_bundle(bundle: &Value, cfg: &FhirBundleConfig, salts: &mut Salt
         let mut drop = |path: String, by: String| {
             census.record_as(&path, &Value::Null, "drop_resource", &by, false);
             dropped_at.insert(res as *const _);
-            if let Some(id) = res.get("id").and_then(Value::as_str) {
-                dropped.insert(id.to_string());
-            }
+            dropped.extend(dropped_names(rt, res, full_urls.get(&(res as *const _)).copied()));
         };
         if let Some(sel) = cfg.drop_resources.iter().find(|s| s.matches(rt, res, Some(&resolve))) {
             drop(rt.to_string(), format!("drop_resources:{}", sel.text));
@@ -2319,5 +2368,59 @@ mod tests {
         let names: Vec<String> =
             fs::read_dir(root.join("out")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert_eq!(names, vec!["fhir_bundle_census.csv".to_string()]);
+    }
+
+    /// Ids are unique per type only (HAPI numbers each type from 1), so
+    /// dropping `Observation/1` must not take `Patient/1` with it.
+    #[test]
+    fn a_dropped_resource_does_not_take_another_type_with_the_same_id() {
+        let c = policy(json!({"drop_resources": ["Observation"]}));
+        let b = bundle_of(vec![
+            json!({"resourceType": "Patient", "id": "1"}),
+            json!({"resourceType": "Observation", "id": "1", "status": "final"}),
+            json!({"resourceType": "DiagnosticReport", "id": "2", "status": "final",
+                   "subject": {"reference": "Patient/1"}, "result": [{"reference": "Observation/1"}]}),
+        ]);
+        let mut salts = Salts::default();
+        let (out, _) = anon_in(&c, &b, &mut salts);
+        assert_eq!(resources_of(&out, "Patient").len(), 1, "the Patient shares only an id with the Observation");
+        assert!(resources_of(&out, "Observation").is_empty());
+        let dr = resource(&out, "DiagnosticReport");
+        let patient = pseudo_id(&salts.for_column(ID_COLUMN), "1");
+        assert_eq!(dr["subject"]["reference"], json!(format!("Patient/{patient}")));
+        assert!(dr.get("result").is_none(), "only the reference to the Observation goes: {dr}");
+    }
+
+    /// A reference may name a dropped resource by its entry's `fullUrl`,
+    /// which need not match its id, or by an absolute or versioned URL.
+    #[test]
+    fn every_way_of_referring_to_a_dropped_resource_is_removed() {
+        let c = policy(json!({"keep": ["Bundle.type", "**.status", "**.display"], "drop_resources": ["Observation"]}));
+        let obs = |id: Option<&str>| match id {
+            Some(id) => json!({"resourceType": "Observation", "id": id, "status": "final"}),
+            None => json!({"resourceType": "Observation", "status": "final"}),
+        };
+        let b = json!({"resourceType": "Bundle", "type": "collection", "entry": [
+            {"fullUrl": "urn:uuid:aaaa", "resource": obs(Some("bbbb"))},
+            {"fullUrl": "urn:uuid:cccc", "resource": obs(None)},
+            {"fullUrl": "http://example.org/fhir/Observation/dddd", "resource": obs(Some("dddd"))},
+            {"fullUrl": "urn:uuid:p1", "resource": {"resourceType": "Patient", "id": "p1"}},
+            {"fullUrl": "urn:uuid:eeee", "resource": {"resourceType": "DiagnosticReport", "id": "eeee",
+                "status": "final", "subject": {"reference": "urn:uuid:p1"}, "result": [
+                    {"reference": "urn:uuid:aaaa", "display": "Hb 9.1"},
+                    {"reference": "urn:uuid:cccc"},
+                    {"reference": "Observation/bbbb"},
+                    {"reference": "http://example.org/fhir/Observation/dddd"},
+                    {"reference": "Observation/dddd/_history/2"}
+                ]}}
+        ]});
+        let (out, census) = anon_with(&c, &b);
+        assert!(resources_of(&out, "Observation").is_empty());
+        let dr = resource(&out, "DiagnosticReport");
+        assert!(dr.get("result").is_none(), "no reference to a dropped Observation survives: {dr}");
+        assert!(!serde_json::to_string(&out).unwrap().contains("Hb 9.1"), "its display goes with it");
+        assert!(dr["subject"]["reference"].as_str().unwrap().starts_with("urn:uuid:"), "the Patient is untouched");
+        let gone: usize = census.values().filter(|r| r.action == "drop_reference").map(|r| r.seen).sum();
+        assert_eq!(gone, 5, "each of the five references is counted in the census");
     }
 }
