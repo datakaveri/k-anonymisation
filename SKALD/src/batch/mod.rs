@@ -29,10 +29,15 @@
 #[cfg(feature = "arrow")]
 pub mod arrow_io;
 pub mod documents;
+#[cfg(feature = "kanon")]
 pub mod generalise;
+#[cfg(feature = "kanon")]
 pub mod histogram;
+#[cfg(feature = "kanon")]
 pub mod model;
+#[cfg(feature = "kanon")]
 pub mod plan;
+#[cfg(feature = "kanon")]
 pub mod stats;
 pub mod table;
 
@@ -40,9 +45,14 @@ pub use crate::pipeline::preprocess::{
     KeyKind, KeyMaterial, KeyPolicy, MemoryVault, Preprocessor, TokenPolicy, TokenVault,
 };
 pub use documents::{DocKind, DocOutput, DocPlan};
+#[cfg(feature = "kanon")]
 pub use generalise::{Decision, Generalizer, Tally};
+#[cfg(feature = "kanon")]
 pub use histogram::{Cells, Histogram};
+#[cfg(feature = "kanon")]
 pub use model::Model;
+#[cfg(feature = "kanon")]
 pub use plan::Plan;
+#[cfg(feature = "kanon")]
 pub use stats::{QiColumns, Stats};
 pub use table::Table;

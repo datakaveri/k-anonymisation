@@ -9,6 +9,7 @@
 //! Connectors are opt-in. A config with no `input` / `output_sink` section runs
 //! exactly as it did before this module existed.
 
+#[cfg(feature = "kanon")]
 pub mod postgres;
 
 use crate::pipeline::bootstrap::{PipelineError, validation};

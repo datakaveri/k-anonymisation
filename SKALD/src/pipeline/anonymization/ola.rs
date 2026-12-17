@@ -1,4 +1,5 @@
 use super::generalization::generalize_categorical_label;
+use super::normalize_categorical;
 use crate::batch::histogram::{SensCells, collapse_z, intern_sensitive, observe_sensitive, observe_sparse, observe_z};
 use crate::batch::{QiColumns, Stats, Table};
 use crate::pipeline::bootstrap::{HierarchyMap, PipelineError, validation};
@@ -293,13 +294,6 @@ pub fn parse_numeric_qi(raw: &str) -> Option<i64> {
         return None;
     }
     Some(v.round() as i64)
-}
-
-/// Canonical form of a categorical QI value: surrounding whitespace removed and
-/// Unicode NFC, so `" M"`, `"M"` and differently composed accents are one value.
-pub fn normalize_categorical(raw: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    raw.trim().nfc().collect()
 }
 
 /// Whether `suppressed` records fit within `suppression_limit` of `total`.

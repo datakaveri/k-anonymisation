@@ -23,7 +23,7 @@
 //! when that `*` class itself has at least `k` records (and is l-diverse);
 //! otherwise they are removed from the output altogether.
 
-use super::{QuasiIdentifierLite, normalize_categorical, parse_numeric_qi};
+use super::{LDiversity, QuasiIdentifierLite, normalize_categorical, parse_numeric_qi};
 use crate::batch::{Generalizer, Table, Tally};
 use crate::pipeline::bootstrap::{CsvRecords, HierarchyMap, PipelineError, csv_row_to_line, open_csv, validation};
 use std::collections::BTreeMap;
@@ -96,14 +96,6 @@ pub(crate) fn generalize_cell(qi: &QuasiIdentifierLite, raw: &str, level: i64, h
 }
 
 // ── Main output function ──────────────────────────────────────────────────────
-
-/// l-diversity requirement checked on the written output: every published
-/// class must hold at least `l` distinct values of each sensitive attribute.
-#[derive(Debug, Clone)]
-pub struct LDiversity {
-    pub l: usize,
-    pub sensitive_attributes: Vec<String>,
-}
 
 /// What the generalization step actually wrote, measured on the output itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
