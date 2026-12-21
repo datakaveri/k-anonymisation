@@ -1186,6 +1186,10 @@ impl Walker<'_> {
                     // boolean into a string FHIR rejects; those are removed.
                     Action::Masking { .. } if leaf.is_string() => return (action.clone(), by.clone()),
                     Action::Masking { .. } => return (Action::Suppress, by.clone()),
+                    // A free-text code rule ("nurse remarks") releases the value as cleaned text; without
+                    // this arm it fell through to the path rules and the default removed it. Text only.
+                    Action::FreeText if leaf.is_string() => return (action.clone(), by.clone()),
+                    Action::FreeText => return (Action::Suppress, by.clone()),
                     _ => {}
                 }
             }
@@ -1563,6 +1567,35 @@ mod tests {
 
     fn resource<'a>(out: &'a Value, rt: &str) -> &'a Value {
         out["entry"].as_array().unwrap().iter().map(|e| &e["resource"]).find(|r| r["resourceType"] == rt).unwrap()
+    }
+
+    #[test]
+    fn a_free_text_code_rule_releases_the_observation_value_cleaned() {
+        let mut b = bundle();
+        b["entry"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"resource": {"resourceType": "Observation", "id": "obs-remarks",
+            "status": "final", "code": {"text": "nurse remarks"}, "valueString": "Seen by Dr Rao, call 9000012345"}}));
+        // pass 1 collects the free-text strings, pass 2 hands the cleaned ones back in the same order
+        let mut salts = Salts { free_text: FreeTextPass::Collect(Vec::new()), ..Salts::default() };
+        anon_in(&cfg(), &b, &mut salts);
+        let FreeTextPass::Collect(seen) = std::mem::take(&mut salts.free_text) else { unreachable!() };
+        assert!(
+            seen.contains(&"Seen by Dr Rao, call 9000012345".to_string()),
+            "remarks not released as free text: {seen:?}"
+        );
+        let cleaned = seen.iter().map(|t| if t.contains("Rao") { "Seen by *, call *".to_string() } else { t.clone() });
+        let mut salts = Salts { free_text: FreeTextPass::Replace(cleaned.collect()), ..Salts::default() };
+        let (out, _) = anon_in(&cfg(), &b, &mut salts);
+        let obs = out["entry"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["resource"])
+            .find(|r| r["code"]["text"] == "nurse remarks")
+            .expect("the remarks Observation is kept");
+        assert_eq!(obs["valueString"], "Seen by *, call *");
     }
 
     #[test]
