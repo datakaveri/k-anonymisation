@@ -718,6 +718,15 @@ doc_plan_class!(PyNestedPlan, "NestedPlan", DocKind::Nested);
 
 #[pymodule]
 fn skald_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Rust's default panic hook prints the panic message to stderr, and a message
+    // can quote the data being processed: a bad `str` slice prints the whole
+    // string (2026-12-22: a percent_decode panic printed a clinical note). Print
+    // only where it happened. Callers must likewise drop the PanicException's own
+    // message (sde_fhir.engine does).
+    std::panic::set_hook(Box::new(|info| {
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        eprintln!("skald_core: internal error at {at} (message withheld: it can contain data)");
+    }));
     m.add("SkaldError", m.py().get_type::<SkaldError>())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<PyFhirPlan>()?;

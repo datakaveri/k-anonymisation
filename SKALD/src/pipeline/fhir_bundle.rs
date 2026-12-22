@@ -449,16 +449,26 @@ fn compact(s: &str) -> String {
 }
 
 /// Decodes `%XX` escapes, so a filename in a URL reads as the name it spells.
+///
+/// Works on bytes only. It used to parse `&s[i + 1..i + 3]`, a `str` slice,
+/// which panics when a multi-byte character starts within two bytes after a
+/// `%` ("Mannitol 25% — 150mg", "50% का"): the propagation sweep runs this on
+/// every released text leaf, so such a note failed the whole bundle, and the
+/// panic message carried the note's text into the logs (found 2026-12-22 on a
+/// real NHA bundle).
 fn percent_decode(s: &str) -> String {
+    fn hex(b: u8) -> Option<u8> {
+        (b as char).to_digit(16).map(|d| d as u8)
+    }
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
         {
-            out.push(b);
+            out.push(hi << 4 | lo);
             i += 3;
             continue;
         }
@@ -1447,6 +1457,18 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn percent_decode_never_splits_a_character() {
+        // A '%' followed within two bytes by a multi-byte character used to panic.
+        assert_eq!(percent_decode("Mannitol 25% — 150mg"), "Mannitol 25% — 150mg");
+        assert_eq!(percent_decode("50% का"), "50% का");
+        assert_eq!(percent_decode("%—"), "%—");
+        assert_eq!(percent_decode("ends with %"), "ends with %");
+        assert_eq!(percent_decode("ends with %4"), "ends with %4");
+        assert_eq!(percent_decode("Ramesh%20Kumar%2Epdf"), "Ramesh Kumar.pdf");
+        assert_eq!(percent_decode("a+b%41"), "a bA");
+    }
 
     const KEY: [u8; 32] = [7; 32];
     const PAT: &str = "d7359bfc-ae18-5eb0-91bd-f1d79277a38b";
